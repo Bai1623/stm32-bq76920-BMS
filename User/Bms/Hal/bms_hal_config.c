@@ -46,3 +46,155 @@ void BMS_HalCfgOVPThresholdSet(uint16_t OVPThreshold)
 }
 
 
+
+#ifdef BMS_STATS_FLASH_ENABLED
+#include "stm32f1xx_hal.h"
+
+#define STATS_PAGE_BASE 0x0800F800UL
+#define STATS_PAGE_BYTES 0x400UL
+#define STATS_PAGE_COUNT 2U
+#define STATS_FORMAT 1U
+#define STATS_COMMITTED 0xB55AU
+
+enum { STATS_CRC = 7, STATS_COMMIT = 9, STATS_WORDS = 10 };
+typedef struct
+{
+	uint16_t words[STATS_WORDS];
+} StatsRecord;
+
+static uint32_t StatsReadU32(const uint16_t *words)
+{
+	return words[0] | ((uint32_t)words[1] << 16);
+}
+
+static uint32_t StatsCrc(const StatsRecord *record)
+{
+	uint32_t crc = UINT32_MAX;
+	for (unsigned i = 0; i < STATS_CRC; i++)
+	{
+		crc ^= record->words[i];
+		for (unsigned bit = 0; bit < 16; bit++)
+		{
+			crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320UL : 0U);
+		}
+	}
+	return ~crc;
+}
+
+static bool StatsIsErased(const StatsRecord *record)
+{
+	for (unsigned i = 0; i < STATS_WORDS; i++)
+	{
+		if (record->words[i] != UINT16_MAX)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static uint32_t StatsFindLatest(StatsRecord *latest, uint32_t freeSlots[STATS_PAGE_COUNT])
+{
+	uint32_t latestAddress = 0;
+	uint32_t latestSequence = 0;
+
+	for (unsigned page = 0; page < STATS_PAGE_COUNT; page++)
+	{
+		uint32_t base = STATS_PAGE_BASE + page * STATS_PAGE_BYTES;
+		freeSlots[page] = 0;
+		for (uint32_t offset = 0; offset + sizeof(StatsRecord) <= STATS_PAGE_BYTES;
+		     offset += sizeof(StatsRecord))
+		{
+			uint32_t address = base + offset;
+			const StatsRecord *record = (const StatsRecord *)(uintptr_t)address;
+			if (freeSlots[page] == 0 && StatsIsErased(record))
+			{
+				freeSlots[page] = address;
+			}
+			if (record->words[STATS_COMMIT] != STATS_COMMITTED ||
+			    record->words[6] != STATS_FORMAT ||
+			    StatsReadU32(&record->words[STATS_CRC]) != StatsCrc(record))
+			{
+				continue;
+			}
+
+			uint32_t sequence = StatsReadU32(record->words);
+			uint32_t difference = sequence - latestSequence;
+			if (latestAddress == 0 || (difference != 0 && difference < 0x80000000UL))
+			{
+				*latest = *record;
+				latestAddress = address;
+				latestSequence = sequence;
+			}
+		}
+	}
+	return latestAddress;
+}
+
+bool BMS_HalLoadDischargeStats(uint64_t *total)
+{
+	StatsRecord latest;
+	uint32_t freeSlots[STATS_PAGE_COUNT];
+	if (StatsFindLatest(&latest, freeSlots) == 0)
+	{
+		return false;
+	}
+	*total = StatsReadU32(&latest.words[2]) |
+	         ((uint64_t)StatsReadU32(&latest.words[4]) << 32);
+	return true;
+}
+
+bool BMS_HalSaveDischargeStats(uint64_t total)
+{
+	StatsRecord latest;
+	StatsRecord next;
+	uint32_t freeSlots[STATS_PAGE_COUNT];
+	uint32_t latestAddress = StatsFindLatest(&latest, freeSlots);
+	uint32_t sequence = latestAddress ? StatsReadU32(latest.words) + 1U : 0U;
+	unsigned page = latestAddress ? (latestAddress - STATS_PAGE_BASE) / STATS_PAGE_BYTES : 0U;
+
+	next.words[0] = (uint16_t)sequence;
+	next.words[1] = (uint16_t)(sequence >> 16);
+	for (unsigned i = 0; i < 4; i++)
+	{
+		next.words[2 + i] = (uint16_t)(total >> (16U * i));
+	}
+	next.words[6] = STATS_FORMAT;
+	uint32_t crc = StatsCrc(&next);
+	next.words[STATS_CRC] = (uint16_t)crc;
+	next.words[STATS_CRC + 1] = (uint16_t)(crc >> 16);
+	next.words[STATS_COMMIT] = STATS_COMMITTED;
+
+	if (HAL_FLASH_Unlock() != HAL_OK)
+	{
+		return false;
+	}
+
+	uint32_t address = freeSlots[page];
+	HAL_StatusTypeDef status = HAL_OK;
+	if (address == 0)
+	{
+		// Keep the newest valid record on the other page until this write commits.
+		page ^= 1U;
+		address = STATS_PAGE_BASE + page * STATS_PAGE_BYTES;
+		FLASH_EraseInitTypeDef erase = {0};
+		uint32_t pageError;
+		erase.TypeErase = FLASH_TYPEERASE_PAGES;
+		erase.PageAddress = address;
+		erase.NbPages = 1;
+		status = HAL_FLASHEx_Erase(&erase, &pageError);
+	}
+
+	// A power cut before the final halfword leaves the record uncommitted.
+	for (unsigned i = 0; status == HAL_OK && i < STATS_WORDS; i++)
+	{
+		if (next.words[i] != UINT16_MAX)
+		{
+			status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD,
+			                           address + 2U * i, next.words[i]);
+		}
+	}
+	HAL_FLASH_Lock();
+	return status == HAL_OK;
+}
+#endif

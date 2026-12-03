@@ -68,5 +68,11 @@ void BMS_HalCfgOVPThresholdSet(uint16_t OVPThreshold);
 
 
 
+#ifdef BMS_STATS_FLASH_ENABLED
+#include <stdbool.h>
+bool BMS_HalLoadDischargeStats(uint64_t *total);
+bool BMS_HalSaveDischargeStats(uint64_t total);
+#endif
+
 #endif
 

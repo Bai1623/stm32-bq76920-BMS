@@ -16,6 +16,7 @@
 #include <rtthread.h>
 
 #include "bms_analysis.h"
+#include "bms_hal_config.h"
 
 #include "bms_monitor.h"
 #include "bms_protect.h"
@@ -87,8 +88,39 @@ void BMS_AnalysisInit(void)
 }
 
 // 电池状态分析任务线程入口
+#define DISCHARGE_MA_TICKS_PER_AH (3600ULL * 1000 * RT_TICK_PER_SECOND)
+static uint64_t dischargeTotal;
+
+static void BMS_AnalysisPublishDischargeStats(void)
+{
+	uint64_t ticksPerCycle =
+		(uint64_t)(BMS_AnalysisData.CapacityRated * 1000.0f + 0.5f) * 3600 * RT_TICK_PER_SECOND;
+	if (ticksPerCycle == 0)
+	{
+		return;
+	}
+
+	uint32_t cycles = (uint32_t)(dischargeTotal / ticksPerCycle);
+	float remainder = (float)(dischargeTotal % ticksPerCycle) / DISCHARGE_MA_TICKS_PER_AH;
+	rt_enter_critical();
+	BMS_AnalysisData.LoopCount = cycles;
+	BMS_AnalysisData.CapacityLoop = remainder;
+	rt_exit_critical();
+}
+
+#ifdef BMS_STATS_FLASH_ENABLED
+static uint64_t savedDischargeTotal;
+#endif
+
 static void BMS_AnalysisTaskEntry(void *paramter)
 {
+#ifdef BMS_STATS_FLASH_ENABLED
+	if (BMS_HalLoadDischargeStats(&dischargeTotal))
+	{
+		savedDischargeTotal = dischargeTotal;
+		BMS_AnalysisPublishDischargeStats();
+	}
+#endif
 	BMS_AnalysisCapAndSocInit();  // 初始化  SOC等的初始值的定义 
 	while(1)
 	{			
@@ -373,12 +405,8 @@ static void BMS_AnalysisAHSocCalculate(void)
 // Integrate the previous discharge-current sample over the elapsed ticks.
 static void BMS_AnalysisUpdateDischargeStats(void)
 {
-	const uint64_t maTicksPerAh = 3600ULL * 1000 * RT_TICK_PER_SECOND;
-	const uint64_t maTicksPerCycle =
-		(uint64_t)(BMS_AnalysisData.CapacityRated * 1000.0f + 0.5f) * 3600 * RT_TICK_PER_SECOND;
 	static rt_tick_t lastTick;
 	static uint32_t lastDischargeMa;
-	static uint64_t cycleRemainder;
 	rt_tick_t now = rt_tick_get();
 	rt_tick_t elapsed = now - lastTick;
 	float current = BMS_MonitorData.BatteryCurrent;
@@ -390,30 +418,45 @@ static void BMS_AnalysisUpdateDischargeStats(void)
 		lastDischargeMa = (uint32_t)(-current * 1000.0f + 0.5f);
 	}
 
-	if (previousDischargeMa == 0 || elapsed == 0 || maTicksPerCycle == 0)
+	if (previousDischargeMa != 0 && elapsed != 0)
+	{
+		dischargeTotal += (uint64_t)previousDischargeMa * elapsed;
+		BMS_AnalysisPublishDischargeStats();
+	}
+}
+
+#ifdef BMS_STATS_FLASH_ENABLED
+static void BMS_AnalysisSaveDischargeStats(void)
+{
+	static bool tried;
+	static rt_tick_t lastAttempt;
+	rt_tick_t now = rt_tick_get();
+	if (dischargeTotal == savedDischargeTotal ||
+	    (BMS_GlobalParam.SysMode != BMS_MODE_STANDBY &&
+	     BMS_GlobalParam.SysMode != BMS_MODE_SLEEP) ||
+	    (tried && (rt_tick_t)(now - lastAttempt) < 60U * RT_TICK_PER_SECOND))
 	{
 		return;
 	}
-
-	cycleRemainder += (uint64_t)previousDischargeMa * elapsed;
-	uint32_t completedCycles = 0;
-	if (cycleRemainder >= maTicksPerCycle)
+	tried = true;
+	lastAttempt = now;
+	if (BMS_HalSaveDischargeStats(dischargeTotal))
 	{
-		completedCycles = (uint32_t)(cycleRemainder / maTicksPerCycle);
-		cycleRemainder %= maTicksPerCycle;
+		savedDischargeTotal = dischargeTotal;
 	}
-	float remainingAh = (float)cycleRemainder / maTicksPerAh;
-
-	// Publish both fields together for the MSH reader.
-	rt_enter_critical();
-	BMS_AnalysisData.LoopCount += completedCycles;
-	BMS_AnalysisData.CapacityLoop = remainingAh;
-	rt_exit_critical();
+	else
+	{
+		LOG_W("Discharge statistics flash save failed");
+	}
 }
+#endif
 
 static void BMS_AnalysisSocCheck(void)
 {
 	BMS_AnalysisUpdateDischargeStats();
+#ifdef BMS_STATS_FLASH_ENABLED
+	BMS_AnalysisSaveDischargeStats();
+#endif
 	BMS_AnalysisOcvSocCalculate();   // 开路电压法  静态的查表法  
 
 	BMS_AnalysisAHSocCalculate();   // 安时积分法
