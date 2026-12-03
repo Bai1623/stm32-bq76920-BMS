@@ -18,6 +18,7 @@
 #include "bms_hal_monitor.h"
 
 #include "bms_monitor.h"
+#include "bms_analysis.h"
 #include "bms_energy.h"
 #include "bms_info.h"
 #include "bms_global.h"
@@ -129,6 +130,24 @@ static void BMS_CmdCloseInfo(void)
 	BMS_InfoSetPrintf(BMS_STATE_DISABLE);
 }
 MSH_CMD_EXPORT(BMS_CmdCloseInfo, Close Info Printf);
+
+static void BMS_CmdCycleStats(void)
+{
+	char str[64];
+
+	rt_enter_critical();
+	uint32_t cycles = BMS_AnalysisData.LoopCount;
+	float remainderAh = BMS_AnalysisData.CapacityLoop;
+	rt_exit_critical();
+
+	double totalAh = (double)cycles * BMS_AnalysisData.CapacityRated + remainderAh;
+	rt_kprintf("Equivalent discharge cycles: %u\r\n", (unsigned int)cycles);
+	sprintf(str, "Total discharged: %.3f Ah\r\n", totalAh);
+	rt_kprintf("%s", str);
+	sprintf(str, "Discharged toward next cycle: %.3f Ah\r\n", remainderAh);
+	rt_kprintf("%s", str);
+}
+MSH_CMD_EXPORT(BMS_CmdCycleStats, Show discharge statistics);
 /**********************************************************************************/
 
 

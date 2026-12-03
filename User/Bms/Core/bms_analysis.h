@@ -28,9 +28,8 @@ typedef struct
 	uint8_t SOE;	// 电池包SOE值
 
 
-	// 目前这两个值还未做,等后面再实现了
-	uint32_t LoopCount;			// 电池包循环次数(完整的一个充放过程+1)
-	float CapacityLoop;			// 电池包循环容量(Ah)
+	uint32_t LoopCount;			// Complete equivalent discharge cycles
+	float CapacityLoop;			// Discharged capacity toward the next cycle (Ah)
 	
 
 	// 下面的值已经实现了

@@ -370,9 +370,50 @@ static void BMS_AnalysisAHSocCalculate(void)
 	}
 }
 
-// soc检查
+// Integrate the previous discharge-current sample over the elapsed ticks.
+static void BMS_AnalysisUpdateDischargeStats(void)
+{
+	const uint64_t maTicksPerAh = 3600ULL * 1000 * RT_TICK_PER_SECOND;
+	const uint64_t maTicksPerCycle =
+		(uint64_t)(BMS_AnalysisData.CapacityRated * 1000.0f + 0.5f) * 3600 * RT_TICK_PER_SECOND;
+	static rt_tick_t lastTick;
+	static uint32_t lastDischargeMa;
+	static uint64_t cycleRemainder;
+	rt_tick_t now = rt_tick_get();
+	rt_tick_t elapsed = now - lastTick;
+	float current = BMS_MonitorData.BatteryCurrent;
+	uint32_t previousDischargeMa = lastDischargeMa;
+	lastTick = now;
+	lastDischargeMa = 0;
+	if (BMS_GlobalParam.SysMode == BMS_MODE_DISCHARGE && current < 0.0f)
+	{
+		lastDischargeMa = (uint32_t)(-current * 1000.0f + 0.5f);
+	}
+
+	if (previousDischargeMa == 0 || elapsed == 0 || maTicksPerCycle == 0)
+	{
+		return;
+	}
+
+	cycleRemainder += (uint64_t)previousDischargeMa * elapsed;
+	uint32_t completedCycles = 0;
+	if (cycleRemainder >= maTicksPerCycle)
+	{
+		completedCycles = (uint32_t)(cycleRemainder / maTicksPerCycle);
+		cycleRemainder %= maTicksPerCycle;
+	}
+	float remainingAh = (float)cycleRemainder / maTicksPerAh;
+
+	// Publish both fields together for the MSH reader.
+	rt_enter_critical();
+	BMS_AnalysisData.LoopCount += completedCycles;
+	BMS_AnalysisData.CapacityLoop = remainingAh;
+	rt_exit_critical();
+}
+
 static void BMS_AnalysisSocCheck(void)
 {
+	BMS_AnalysisUpdateDischargeStats();
 	BMS_AnalysisOcvSocCalculate();   // 开路电压法  静态的查表法  
 
 	BMS_AnalysisAHSocCalculate();   // 安时积分法
