@@ -1,17 +1,25 @@
-# BMS
-基于STM32和TIBQ76920方案的BMS
+# STM32 BQ76920 BMS
 
-**开发方式**：STM32 HAL库+STM32CubeMX+Keil MDK+RT-thread nano
+基于 **STM32F103C8T6、TI BQ76920 和 RT-Thread Nano** 的多串锂电池管理固件。通过软件 I²C 读取电芯数据，结合 BQ76920 的 ALERT 告警和软件保护逻辑，控制充放电与被动均衡。
 
+## 主要功能
 
-项目基于 STM32 微控制器与 BQ92003PWR 电池管理芯片，实现了一套电池状态监控、充放电控制与异常保护机制系统。实现电池参数采集、充放电控制、安全保护及能源管理核心功能，支持UART串口命令行交互与状态监控。并具备被动均衡控制、SOC估算算法及多级保护机制，确保电池安全运行。并将该系统移植到Freertos和Rtthread。
+- **采样与保护**：采集单节及整包电压、电流和温度，计算压差与功率。批量采样通过整组 CRC8 校验后再更新，读取失败时保留上一组有效电压。支持单节过欠压、过流、短路和高低温保护。
+- **SOC 与 SOH**：使用 OCV 查表、安时积分和容量温度补偿估算 SOC，使用满足满充、温度和截止条件的完整放电记录估算容量型 SOH。
+- **被动均衡**：按电压和压差筛选均衡通道，支持相邻电芯互斥、定时关断及电压回稳等待。
+- **循环统计与恢复**：按放电电流与 RT-Thread 节拍差累计放电量，并按额定容量折算等效循环次数。采用内部 Flash 双页记录、CRC32 与提交标记，上电恢复最近一条有效记录。
+- **串口调试**：通过 RT-Thread MSH 查询放电与健康统计，并提供充放电、均衡和负载检测相关命令。
 
-**BMS结构图**
+## 工程与查询命令
 
-<img width="1118" height="470" alt="image" src="https://github.com/user-attachments/assets/fc20a2ea-ecc8-4706-9593-9a556c7300b9" />
+- CubeMX 配置：`BMS.ioc`。Keil 工程：`MDK-ARM/BMS.uvprojx`。
+- Keil 工程引用的 STM32CubeF1 HAL 和 CMSIS 文件需放在项目根目录的 `Drivers/` 下。
+- `BMS_CmdCycleStats`：查询累计放电量、等效循环次数和循环余量。
+- `BMS_CmdSoh`：查询合格放电测得的容量和 SOH。
+- Keil 工程预留了最后两页 Flash 用于统计数据。统计发生变化后，在待机或睡眠时尝试保存，写入尝试间隔至少 60 秒。
 
+## 验证状态
 
-**代码结构**
+采样异常处理、循环统计、Flash 恢复和 SOH 判定已通过本机模拟测试。完整固件构建及实板掉电验证待完成。
 
-<img width="530" height="685" alt="image" src="https://github.com/user-attachments/assets/59ee6884-ca5c-41ac-9dd0-829e44d9e63f" />
-
+项目基线及原始提交记录来自 [LegionHXF/BMS](https://github.com/LegionHXF/BMS)。
