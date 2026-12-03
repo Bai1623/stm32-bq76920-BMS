@@ -23,7 +23,8 @@
 typedef struct
 {
 	// 这三个值目前不用管
-	uint8_t SOH;	// 电池包SOH值			实际容量/额定容量
+	uint8_t SOH;	// Capacity health, rounded percent
+	uint16_t MeasuredCapacityMah;	// Zero until a qualified discharge completes
 	uint8_t SOP;	// 电池包SOP值	
 	uint8_t SOE;	// 电池包SOE值
 

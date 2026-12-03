@@ -53,7 +53,9 @@ void BMS_HalCfgOVPThresholdSet(uint16_t OVPThreshold)
 #define STATS_PAGE_BASE 0x0800F800UL
 #define STATS_PAGE_BYTES 0x400UL
 #define STATS_PAGE_COUNT 2U
-#define STATS_FORMAT 1U
+#define STATS_FORMAT_V1 1U
+#define STATS_FORMAT_V2 2U
+#define STATS_V2_MAX_TOTAL 0xFFFFFFFFFFFFULL
 #define STATS_COMMITTED 0xB55AU
 
 enum { STATS_CRC = 7, STATS_COMMIT = 9, STATS_WORDS = 10 };
@@ -112,7 +114,7 @@ static uint32_t StatsFindLatest(StatsRecord *latest, uint32_t freeSlots[STATS_PA
 				freeSlots[page] = address;
 			}
 			if (record->words[STATS_COMMIT] != STATS_COMMITTED ||
-			    record->words[6] != STATS_FORMAT ||
+			    (record->words[6] != STATS_FORMAT_V1 && record->words[6] != STATS_FORMAT_V2) ||
 			    StatsReadU32(&record->words[STATS_CRC]) != StatsCrc(record))
 			{
 				continue;
@@ -131,7 +133,7 @@ static uint32_t StatsFindLatest(StatsRecord *latest, uint32_t freeSlots[STATS_PA
 	return latestAddress;
 }
 
-bool BMS_HalLoadDischargeStats(uint64_t *total)
+bool BMS_HalLoadDischargeStats(uint64_t *total, uint16_t *capacityMah)
 {
 	StatsRecord latest;
 	uint32_t freeSlots[STATS_PAGE_COUNT];
@@ -139,13 +141,27 @@ bool BMS_HalLoadDischargeStats(uint64_t *total)
 	{
 		return false;
 	}
-	*total = StatsReadU32(&latest.words[2]) |
-	         ((uint64_t)StatsReadU32(&latest.words[4]) << 32);
+	*total = StatsReadU32(&latest.words[2]);
+	*capacityMah = 0;
+	if (latest.words[6] == STATS_FORMAT_V2)
+	{
+		*total |= (uint64_t)latest.words[4] << 32;
+		*capacityMah = latest.words[5];
+	}
+	else
+	{
+		*total |= (uint64_t)StatsReadU32(&latest.words[4]) << 32;
+	}
 	return true;
 }
 
-bool BMS_HalSaveDischargeStats(uint64_t total)
+bool BMS_HalSaveDischargeStats(uint64_t total, uint16_t capacityMah)
 {
+	// Preserve the full legacy counter if it cannot fit in a V2 record.
+	if (capacityMah != 0 && total > STATS_V2_MAX_TOTAL)
+	{
+		return false;
+	}
 	StatsRecord latest;
 	StatsRecord next;
 	uint32_t freeSlots[STATS_PAGE_COUNT];
@@ -159,7 +175,12 @@ bool BMS_HalSaveDischargeStats(uint64_t total)
 	{
 		next.words[2 + i] = (uint16_t)(total >> (16U * i));
 	}
-	next.words[6] = STATS_FORMAT;
+	next.words[6] = STATS_FORMAT_V1;
+	if (capacityMah != 0)
+	{
+		next.words[5] = capacityMah;
+		next.words[6] = STATS_FORMAT_V2;
+	}
 	uint32_t crc = StatsCrc(&next);
 	next.words[STATS_CRC] = (uint16_t)crc;
 	next.words[STATS_CRC + 1] = (uint16_t)(crc >> 16);

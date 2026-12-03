@@ -108,17 +108,32 @@ static void BMS_AnalysisPublishDischargeStats(void)
 	rt_exit_critical();
 }
 
+static void BMS_AnalysisPublishHealth(uint16_t capacityMah)
+{
+	if (capacityMah == 0 || BMS_AnalysisData.CapacityRated <= 0.0f)
+	{
+		return;
+	}
+	float health = capacityMah / (BMS_AnalysisData.CapacityRated * 10.0f);
+	rt_enter_critical();
+	BMS_AnalysisData.MeasuredCapacityMah = capacityMah;
+	BMS_AnalysisData.SOH = (uint8_t)(health >= 100.0f ? 100.0f : health + 0.5f);
+	rt_exit_critical();
+}
+
 #ifdef BMS_STATS_FLASH_ENABLED
 static uint64_t savedDischargeTotal;
+static uint16_t savedCapacityMah;
 #endif
 
 static void BMS_AnalysisTaskEntry(void *paramter)
 {
 #ifdef BMS_STATS_FLASH_ENABLED
-	if (BMS_HalLoadDischargeStats(&dischargeTotal))
+	if (BMS_HalLoadDischargeStats(&dischargeTotal, &savedCapacityMah))
 	{
 		savedDischargeTotal = dischargeTotal;
 		BMS_AnalysisPublishDischargeStats();
+		BMS_AnalysisPublishHealth(savedCapacityMah);
 	}
 #endif
 	BMS_AnalysisCapAndSocInit();  // 初始化  SOC等的初始值的定义 
@@ -402,6 +417,99 @@ static void BMS_AnalysisAHSocCalculate(void)
 	}
 }
 
+// Qualification defaults for the project's 2.2 Ah pack. Match these to the pack test specification.
+#define SOH_FULL_CELL_V 4.15f
+#define SOH_MIN_TEMP_C 20.0f
+#define SOH_MAX_TEMP_C 30.0f
+#define SOH_MIN_DISCHARGE_C 0.10f
+#define SOH_MAX_DISCHARGE_C 0.50f
+#define SOH_TAPER_C 0.05f
+#define SOH_FULL_TICKS (10U * RT_TICK_PER_SECOND)
+#define SOH_ARM_TICKS (30U * 60U * RT_TICK_PER_SECOND)
+#define SOH_MAX_GAP_TICKS (3U * RT_TICK_PER_SECOND)
+
+static void BMS_AnalysisTrackHealth(rt_tick_t now, rt_tick_t elapsed,
+                                   float current, uint64_t discharged)
+{
+	static enum { WAIT_FULL, ARMED, MEASURING } state;
+	static rt_tick_t taperTicks;
+	static rt_tick_t armedTick;
+	static uint64_t runTotal;
+	BMS_SysModeTypedef mode = BMS_GlobalParam.SysMode;
+	uint16_t events = BMS_ProtectTakeAnalysisEvents() | BMS_Protect.alert;
+	uint8_t temperatures = BMS_MonitorData.CellTempEffectiveNumber;
+	float rated = BMS_AnalysisData.CapacityRated;
+	bool inTemperatureRange = temperatures != 0 &&
+		BMS_MonitorData.CellTemp[0] >= SOH_MIN_TEMP_C &&
+		BMS_MonitorData.CellTemp[temperatures - 1] <= SOH_MAX_TEMP_C;
+	bool testCurrent = current <= -(rated * SOH_MIN_DISCHARGE_C) &&
+	                   current >= -(rated * SOH_MAX_DISCHARGE_C);
+
+	if (!inTemperatureRange || elapsed > SOH_MAX_GAP_TICKS || rated <= 0.0f ||
+	    (events & (uint16_t)~FlAG_ALERT_UV) != 0)
+	{
+		state = WAIT_FULL;
+		taperTicks = 0;
+		return;
+	}
+
+	if (state == MEASURING)
+	{
+		runTotal += discharged;
+		if (events == FlAG_ALERT_UV && mode != BMS_MODE_CHARGE &&
+		    BMS_GlobalParam.Discharge == BMS_STATE_ENABLE)
+		{
+			uint64_t mah = (runTotal + DISCHARGE_MA_TICKS_PER_AH / 2000U) /
+			               (DISCHARGE_MA_TICKS_PER_AH / 1000U);
+			if (mah > 0 && mah <= UINT16_MAX)
+			{
+				BMS_AnalysisPublishHealth((uint16_t)mah);
+			}
+		}
+		else if (events == 0 && mode == BMS_MODE_DISCHARGE && testCurrent &&
+		         BMS_GlobalParam.Discharge == BMS_STATE_ENABLE)
+		{
+			return;
+		}
+		// A recharge, interruption, or out-of-range load discards the in-progress run.
+		state = WAIT_FULL;
+		taperTicks = 0;
+		return;
+	}
+
+	if (events != 0 || (state == ARMED && (rt_tick_t)(now - armedTick) > SOH_ARM_TICKS))
+	{
+		state = WAIT_FULL;
+		taperTicks = 0;
+		return;
+	}
+
+	if (state == ARMED && mode == BMS_MODE_DISCHARGE)
+	{
+		state = testCurrent && BMS_GlobalParam.Discharge == BMS_STATE_ENABLE ? MEASURING : WAIT_FULL;
+		runTotal = 0;
+		taperTicks = 0;
+		return;
+	}
+
+	if (mode == BMS_MODE_CHARGE && current > 0.0f && current <= rated * SOH_TAPER_C &&
+	    BMS_MonitorData.CellData[0].CellVoltage >= SOH_FULL_CELL_V)
+	{
+		// Count intervals between qualifying samples, not time before the first sample.
+		taperTicks = taperTicks == 0 ? 1 : taperTicks + elapsed;
+		if (taperTicks > SOH_FULL_TICKS)
+		{
+			taperTicks = SOH_FULL_TICKS + 1U;
+			armedTick = now;
+			state = ARMED;
+		}
+	}
+	else
+	{
+		taperTicks = 0;
+	}
+}
+
 // Integrate the previous discharge-current sample over the elapsed ticks.
 static void BMS_AnalysisUpdateDischargeStats(void)
 {
@@ -418,11 +526,13 @@ static void BMS_AnalysisUpdateDischargeStats(void)
 		lastDischargeMa = (uint32_t)(-current * 1000.0f + 0.5f);
 	}
 
-	if (previousDischargeMa != 0 && elapsed != 0)
+	uint64_t discharged = (uint64_t)previousDischargeMa * elapsed;
+	if (discharged != 0)
 	{
-		dischargeTotal += (uint64_t)previousDischargeMa * elapsed;
+		dischargeTotal += discharged;
 		BMS_AnalysisPublishDischargeStats();
 	}
+	BMS_AnalysisTrackHealth(now, elapsed, current, discharged);
 }
 
 #ifdef BMS_STATS_FLASH_ENABLED
@@ -431,7 +541,8 @@ static void BMS_AnalysisSaveDischargeStats(void)
 	static bool tried;
 	static rt_tick_t lastAttempt;
 	rt_tick_t now = rt_tick_get();
-	if (dischargeTotal == savedDischargeTotal ||
+	if ((dischargeTotal == savedDischargeTotal &&
+	     BMS_AnalysisData.MeasuredCapacityMah == savedCapacityMah) ||
 	    (BMS_GlobalParam.SysMode != BMS_MODE_STANDBY &&
 	     BMS_GlobalParam.SysMode != BMS_MODE_SLEEP) ||
 	    (tried && (rt_tick_t)(now - lastAttempt) < 60U * RT_TICK_PER_SECOND))
@@ -440,9 +551,10 @@ static void BMS_AnalysisSaveDischargeStats(void)
 	}
 	tried = true;
 	lastAttempt = now;
-	if (BMS_HalSaveDischargeStats(dischargeTotal))
+	if (BMS_HalSaveDischargeStats(dischargeTotal, BMS_AnalysisData.MeasuredCapacityMah))
 	{
 		savedDischargeTotal = dischargeTotal;
+		savedCapacityMah = BMS_AnalysisData.MeasuredCapacityMah;
 	}
 	else
 	{

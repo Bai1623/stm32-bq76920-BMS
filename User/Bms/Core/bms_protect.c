@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <rtthread.h>
+#include <rthw.h>
 
 #include "bms_protect.h"
 
@@ -78,6 +79,24 @@ static void BMS_ProtectTiggerMonitor(void);
 static void BMS_ProtectRelieveMonitor(void);
 
 // 保护任务的初始化
+static uint16_t analysisProtectionEvents;
+
+static void BMS_ProtectRecordAnalysisEvent(uint16_t event)
+{
+	rt_base_t level = rt_hw_interrupt_disable();
+	analysisProtectionEvents |= event;
+	rt_hw_interrupt_enable(level);
+}
+
+uint16_t BMS_ProtectTakeAnalysisEvents(void)
+{
+	rt_base_t level = rt_hw_interrupt_disable();
+	uint16_t events = analysisProtectionEvents;
+	analysisProtectionEvents = 0;
+	rt_hw_interrupt_enable(level);
+	return events;
+}
+
 void BMS_ProtectInit(void)
 {
 	rt_thread_t thread;
@@ -134,6 +153,7 @@ static void BMS_ChargeMonitor(void)
 		{			
 			BMS_HalCtrlCharge(BMS_STATE_DISABLE);
 			BMS_Protect.alert = FlAG_ALERT_OCC;
+			BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_OCC);
 
 			LOG_W("Charge:OCC Protect Tigger");
 		}
@@ -148,6 +168,7 @@ static void BMS_ChargeMonitor(void)
 		// 过温
 		BMS_HalCtrlCharge(BMS_STATE_DISABLE);
 		BMS_Protect.alert = FlAG_ALERT_OTC;	
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_OTC);
 		
 		LOG_W("Charge:OTC Protect Tigger");
 	}
@@ -156,6 +177,7 @@ static void BMS_ChargeMonitor(void)
 		// 低温
 		BMS_HalCtrlCharge(BMS_STATE_DISABLE);
 		BMS_Protect.alert = FlAG_ALERT_LTC;	
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_LTC);
 
 		LOG_W("Charge:LTC Protect Tigger");
 	}
@@ -179,6 +201,7 @@ static void BMS_DischargeMonitor(void)
 		// 过温
 		BMS_HalCtrlDischarge(BMS_STATE_DISABLE);
 		BMS_Protect.alert = FlAG_ALERT_OTD;
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_OTD);
 
 		LOG_W("Discharge:OTD Protect Tigger");
 	}
@@ -187,6 +210,7 @@ static void BMS_DischargeMonitor(void)
 		// 低温
 		BMS_HalCtrlDischarge(BMS_STATE_DISABLE);		
 		BMS_Protect.alert = FlAG_ALERT_LTD;	
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_LTD);
 		
 		LOG_W("Discharge:LTD Protect Tigger");
 	}
@@ -343,6 +367,7 @@ void BMS_ProtectHwOCD(void)
 	{
 		BMS_HalCtrlDischarge(BMS_STATE_DISABLE);
 		BMS_Protect.alert |= FlAG_ALERT_OCD;
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_OCD);
 		LOG_W("Discharge:OCD Protect Tigger");
 	}
 }
@@ -354,6 +379,7 @@ void BMS_ProtectHwSCD(void)
 	{
 		BMS_HalCtrlDischarge(BMS_STATE_DISABLE);
 		BMS_Protect.alert |= FlAG_ALERT_SCD;
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_SCD);
 		LOG_W("Discharge:SCD Protect Tigger");
 	}
 }
@@ -365,6 +391,7 @@ void BMS_ProtectHwOV(void)
 	{
 		BMS_HalCtrlCharge(BMS_STATE_DISABLE);
 		BMS_Protect.alert |= FlAG_ALERT_OV;
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_OV);
 		LOG_W("Charge:OV Protect Tigger");
 	}
 }
@@ -376,6 +403,7 @@ void BMS_ProtectHwUV(void)
 	{
 		BMS_HalCtrlDischarge(BMS_STATE_DISABLE);
 		BMS_Protect.alert |= FlAG_ALERT_UV;
+		BMS_ProtectRecordAnalysisEvent(FlAG_ALERT_UV);
 		LOG_W("Discharge:UV Protect Tigger");
 	}
 }

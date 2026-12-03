@@ -96,6 +96,7 @@ extern BMS_ProtectTypedef BMS_Protect;
 
 
 void BMS_ProtectInit(void);
+uint16_t BMS_ProtectTakeAnalysisEvents(void);
 
 void BMS_ProtectHwOCD(void);
 void BMS_ProtectHwSCD(void);

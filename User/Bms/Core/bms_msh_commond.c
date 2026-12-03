@@ -148,6 +148,23 @@ static void BMS_CmdCycleStats(void)
 	rt_kprintf("%s", str);
 }
 MSH_CMD_EXPORT(BMS_CmdCycleStats, Show discharge statistics);
+
+static void BMS_CmdSoh(void)
+{
+	rt_enter_critical();
+	uint16_t capacityMah = BMS_AnalysisData.MeasuredCapacityMah;
+	uint8_t health = BMS_AnalysisData.SOH;
+	rt_exit_critical();
+
+	if (capacityMah == 0)
+	{
+		rt_kprintf("SOH unavailable: no qualified discharge\r\n");
+		return;
+	}
+	rt_kprintf("Measured discharge capacity: %u mAh\r\n", (unsigned int)capacityMah);
+	rt_kprintf("Capacity SOH: %u%%\r\n", (unsigned int)health);
+}
+MSH_CMD_EXPORT(BMS_CmdSoh, Show measured battery health);
 /**********************************************************************************/
 
 
