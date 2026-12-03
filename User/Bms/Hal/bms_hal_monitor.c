@@ -44,7 +44,10 @@ static int compaer_cell(void *e1, void *e2)
 
 void Bms_HalMonitorCellVoltage(void)
 {	
-	BQ769X0_UpdateCellVolt();  // 主要函数监控  
+	if (!BQ769X0_UpdateCellVolt())
+	{
+		return;
+	}
 	for (uint8_t index = 0; index < BMS_GlobalParam.Cell_Real_Number; index++)
 	{
 		BMS_MonitorData.CellVoltage[index] = BQ769X0_SampleData.CellVoltage[index];

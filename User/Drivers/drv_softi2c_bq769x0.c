@@ -457,63 +457,53 @@ static bool BQ769X0_ReadRegisterWordWithCRC(uint8_t Register, uint16_t *data)
 }
 
 static bool BQ769X0_ReadBlockWithCRC(uint8_t Register, uint8_t *buffer, uint8_t length)
-{  	// BQ769X0_ReadBlockWithCRC 上层驱动 Bq的驱动  
-	uint8_t index, crcValue, crcInput[2];
-	uint8_t buf[32] = {0};
-	uint8_t *readData = buf;
+{
+	uint8_t buf[32];
+	uint8_t crcInput[2];
 	struct I2C_MessageTypeDef msg[2] = {0};
 
+	if (length == 0 || length > sizeof(buf) / 2)
+	{
+		return false;
+	}
 
 	msg[0].addr = BQ769X0_I2C_ADDR;
-	msg[0].flags = I2C_WR;	
+	msg[0].flags = I2C_WR;
 	msg[0].buf = &Register;
 	msg[0].tLen = 1;
 
 	msg[1].addr = BQ769X0_I2C_ADDR;
-	msg[1].flags = I2C_RD;	
-	msg[1].buf = readData;
+	msg[1].flags = I2C_RD;
+	msg[1].buf = buf;
 	msg[1].tLen = length * 2;
-    // I2C_TransferMessages 底层驱动（我们不用写的）  I2C的驱动  
-    if (I2C_TransferMessages(&i2c1, msg, 2) != 2)
-    {
-		LOG_E("Read Register Block With CRC Cail");
-		
+
+	if (I2C_TransferMessages(&i2c1, msg, 2) != 2 || msg[1].rLen != msg[1].tLen)
+	{
+		LOG_E("Read Register Block With CRC Fail");
 		return false;
-    }
+	}
 
-	crcInput[0] = (BQ769X0_I2C_ADDR << 1) + 1;
-	crcInput[1] = readData[0];
-
-	crcValue = CRC8(crcInput, 2, CRC_KEY);
-	readData++;
-	if (crcValue != *readData)
+	crcInput[0] = (BQ769X0_I2C_ADDR << 1) | 1;
+	crcInput[1] = buf[0];
+	if (CRC8(crcInput, 2, CRC_KEY) != buf[1])
 	{
 		LOG_E("Read Register Block CRC 1 Check Fail");
-		
-		return false;	
-	}
-	else
-	{
-		*buffer = *(readData - 1);
+		return false;
 	}
 
-	for(index = 1; index < length; index++)
+	for (uint8_t index = 1; index < length; index++)
 	{
-		readData++;
-		crcValue = CRC8(readData, 1, CRC_KEY);
-		readData++;
-		buffer++;
-
-		if (crcValue != *readData)
+		if (CRC8(&buf[2 * index], 1, CRC_KEY) != buf[2 * index + 1])
 		{
 			LOG_E("Read Register Block CRC Check Fail");
-			
-			return false;		
+			return false;
 		}
-		else
-		{
-			*buffer = *(readData - 1);
-		}
+	}
+
+	// Publish only after every data byte has passed its CRC check.
+	for (uint8_t index = 0; index < length; index++)
+	{
+		buffer[index] = buf[2 * index];
 	}
 
 	return true;
@@ -527,7 +517,7 @@ static bool BQ769X0_ReadBlockWithCRC(uint8_t Register, uint8_t *buffer, uint8_t 
 /**************************************** 传感数据采集 *****************************************/
 
 /* 更新单节电芯电压 250ms更新一次 */
-void BQ769X0_UpdateCellVolt(void)
+bool BQ769X0_UpdateCellVolt(void)
 {
 	uint8_t index = 0;
 	uint16_t iTemp = 0;
@@ -537,6 +527,7 @@ void BQ769X0_UpdateCellVolt(void)
  	if (BQ769X0_ReadBlockWithCRC(VC1_HI_BYTE, &(Registers.VCell1.VCell1Byte.VC1_HI), BQ769X0_CELL_MAX << 1) != true)
  	{
 		LOG_E("Update Cell Voltage Fail");
+		return false;
  	}
 	
 
@@ -549,6 +540,8 @@ void BQ769X0_UpdateCellVolt(void)
 		BQ769X0_SampleData.CellVoltage[index] = lTemp / 1000.0;
 		pRawADCData += 2;
 	}
+
+	return true;
 }
 
 

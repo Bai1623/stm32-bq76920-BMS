@@ -716,7 +716,7 @@ bool BQ769X0_LoadDetect(void);
 void BQ769X0_ControlDSGOrCHG(BQ769X0_ControlTypedef ControlType, BQ769X0_StateTypedef NewState);
 void BQ769X0_CellBalanceControl(BQ769X0_CellIndexTypedef CellIndex, BQ769X0_StateTypedef NewState);
 
-void BQ769X0_UpdateCellVolt(void);
+bool BQ769X0_UpdateCellVolt(void);
 void BQ769X0_UpdateTsTemp(void);
 void BQ769X0_UpdateDieTemp(void);
 void BQ769X0_UpdateCurrent(void);
